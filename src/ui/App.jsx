@@ -58,6 +58,9 @@ export function App({ cliSocketPath = null }) {
   windowEndMsRef.current = windowEndMs;
   const viewModeRef = useRef('live');
   viewModeRef.current = viewMode;
+  const historySelectedIndexRef = useRef(0);
+  historySelectedIndexRef.current = historySelectedIndex;
+  const historySelectedIdRef = useRef(null);
 
   // Retrieve telemetry window for the currently expanded container
   const refreshExpandedHistory = useCallback((targetId, targetScaleIdx = scaleIndexRef.current, targetEndMs = windowEndMsRef.current) => {
@@ -80,8 +83,9 @@ export function App({ cliSocketPath = null }) {
   }, []);
 
   // Retrieve recorded containers and telemetry window for HistoryView
-  const refreshHistoryView = useCallback((targetIndex = historySelectedIndex, targetScaleIdx = scaleIndexRef.current, targetEndMs = windowEndMsRef.current) => {
+  const refreshHistoryView = useCallback((targetIndex = historySelectedIndexRef.current, targetScaleIdx = scaleIndexRef.current, targetEndMs = windowEndMsRef.current) => {
     if (!telemetryStoreRef.current) {
+      historySelectedIdRef.current = null;
       setHistoryContainers([]);
       setHistoryTelemetry(null);
       return;
@@ -92,16 +96,28 @@ export function App({ cliSocketPath = null }) {
       setHistoryContainers(recorded);
 
       if (recorded.length === 0) {
+        historySelectedIdRef.current = null;
+        if (historySelectedIndexRef.current !== 0) {
+          setHistorySelectedIndex(0);
+        }
         setHistoryTelemetry(null);
         return;
       }
 
-      const clampedIndex = Math.max(0, Math.min(targetIndex, recorded.length - 1));
-      if (clampedIndex !== targetIndex) {
-        setHistorySelectedIndex(clampedIndex);
+      const preferredId = historySelectedIdRef.current;
+      const matchedIndex = preferredId
+        ? recorded.findIndex((container) => container.id === preferredId)
+        : -1;
+      const resolvedIndex = matchedIndex !== -1
+        ? matchedIndex
+        : Math.max(0, Math.min(targetIndex, recorded.length - 1));
+
+      if (resolvedIndex !== historySelectedIndexRef.current) {
+        setHistorySelectedIndex(resolvedIndex);
       }
 
-      const targetContainer = recorded[clampedIndex];
+      const targetContainer = recorded[resolvedIndex];
+      historySelectedIdRef.current = targetContainer.id;
       const telemetry = queryWindowTelemetry(
         telemetryStoreRef.current,
         targetContainer.id,
@@ -112,7 +128,7 @@ export function App({ cliSocketPath = null }) {
     } catch {
       setHistoryTelemetry(null);
     }
-  }, [historySelectedIndex]);
+  }, []);
 
   // Initialize or attempt connection
   const attemptConnection = useCallback(async () => {
@@ -392,9 +408,13 @@ export function App({ cliSocketPath = null }) {
     if (viewMode === 'history') {
       if (historyContainers.length === 0) return;
       if (key.upArrow) {
-        setHistorySelectedIndex((prev) => (prev > 0 ? prev - 1 : historyContainers.length - 1));
+        const nextIndex = historySelectedIndex > 0 ? historySelectedIndex - 1 : historyContainers.length - 1;
+        historySelectedIdRef.current = historyContainers[nextIndex]?.id ?? null;
+        setHistorySelectedIndex(nextIndex);
       } else if (key.downArrow) {
-        setHistorySelectedIndex((prev) => (prev < historyContainers.length - 1 ? prev + 1 : 0));
+        const nextIndex = historySelectedIndex < historyContainers.length - 1 ? historySelectedIndex + 1 : 0;
+        historySelectedIdRef.current = historyContainers[nextIndex]?.id ?? null;
+        setHistorySelectedIndex(nextIndex);
       }
       return;
     }
