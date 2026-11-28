@@ -215,3 +215,40 @@ test('TelemetryStore persists samples and reopens the database', () => {
 
   fs.rmSync(directory, { recursive: true, force: true });
 });
+
+test('TelemetryStore aggregates bucketed history and window summary across time ranges', () => {
+  const store = new TelemetryStore(':memory:');
+  const base = Date.parse('2026-11-20T00:00:00Z');
+
+  // Bucket 0: 10% and 30% CPU -> avg 20%, max 30%
+  store.record({ id: 'c1', name: 'api', image: 'node' }, sample(base + 1000, { cpuPercent: 10, memoryPercent: 40, networkRxBytes: 100 }));
+  store.record({ id: 'c1', name: 'api', image: 'node' }, sample(base + 2000, { cpuPercent: 30, memoryPercent: 60, networkRxBytes: 250 }));
+  // Bucket 2: 80% CPU
+  store.record({ id: 'c1', name: 'api', image: 'node' }, sample(base + 25000, { cpuPercent: 80, memoryPercent: 50, networkRxBytes: 500 }));
+
+  const buckets = store.queryBucketedHistory('c1', {
+    from: base,
+    to: base + 30000,
+    buckets: 3,
+  });
+
+  assert.equal(buckets.length, 3);
+  assert.equal(buckets[0].sampleCount, 2);
+  assert.equal(buckets[0].avgCpuPercent, 20);
+  assert.equal(buckets[0].maxCpuPercent, 30);
+  assert.equal(buckets[1].sampleCount, 0);
+  assert.equal(buckets[1].avgCpuPercent, null);
+  assert.equal(buckets[2].sampleCount, 1);
+  assert.equal(buckets[2].avgCpuPercent, 80);
+
+  const summary = store.queryWindowSummary('c1', { from: base, to: base + 30000 });
+  assert.equal(summary.sampleCount, 3);
+  assert.equal(summary.maxCpuPercent, 80);
+  assert.equal(summary.avgCpuPercent, 40);
+  assert.equal(summary.latestNetworkRxBytes, 500);
+
+  const emptySummary = store.queryWindowSummary('c1', { from: base - 50000, to: base - 10000 });
+  assert.equal(emptySummary.sampleCount, 0);
+
+  store.close();
+});

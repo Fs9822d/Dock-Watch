@@ -16,7 +16,13 @@ import {
 import { Header } from './Header.jsx';
 import { ContainerTable } from './ContainerTable.jsx';
 import { DisconnectedView } from './DisconnectedView.jsx';
+import { HistoryView } from './HistoryView.jsx';
 import { Footer } from './Footer.jsx';
+import {
+  panWindow,
+  queryWindowTelemetry,
+  zoomScale,
+} from '../utils/time-scales.js';
 
 export function App({ cliSocketPath = null }) {
   const { exit } = useApp();
@@ -29,7 +35,13 @@ export function App({ cliSocketPath = null }) {
   const [containers, setContainers] = useState([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [expandedId, setExpandedId] = useState(null);
-  const [expandedHistory, setExpandedHistory] = useState([]);
+  const [expandedTelemetry, setExpandedTelemetry] = useState(null);
+  const [viewMode, setViewMode] = useState('live'); // 'live' | 'history'
+  const [scaleIndex, setScaleIndex] = useState(0); // 0=45s, 1=15m, 2=1h, 3=6h, 4=24h, 5=7d
+  const [windowEndMs, setWindowEndMs] = useState(null); // null = live
+  const [historyContainers, setHistoryContainers] = useState([]);
+  const [historySelectedIndex, setHistorySelectedIndex] = useState(0);
+  const [historyTelemetry, setHistoryTelemetry] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [countdown, setCountdown] = useState(2);
 
@@ -40,23 +52,67 @@ export function App({ cliSocketPath = null }) {
   const isFetchingRef = useRef(false);
   const expandedIdRef = useRef(null);
   expandedIdRef.current = expandedId;
+  const scaleIndexRef = useRef(0);
+  scaleIndexRef.current = scaleIndex;
+  const windowEndMsRef = useRef(null);
+  windowEndMsRef.current = windowEndMs;
+  const viewModeRef = useRef('live');
+  viewModeRef.current = viewMode;
 
-  // Retrieve history samples for the currently expanded container
-  const refreshExpandedHistory = useCallback((targetId) => {
+  // Retrieve telemetry window for the currently expanded container
+  const refreshExpandedHistory = useCallback((targetId, targetScaleIdx = scaleIndexRef.current, targetEndMs = windowEndMsRef.current) => {
     if (!targetId || !telemetryStoreRef.current) {
-      setExpandedHistory([]);
+      setExpandedTelemetry(null);
       return;
     }
 
     try {
-      const history = telemetryStoreRef.current.queryHistory(targetId, {
-        limit: 45,
-      });
-      setExpandedHistory(history);
+      const telemetry = queryWindowTelemetry(
+        telemetryStoreRef.current,
+        targetId,
+        targetScaleIdx,
+        targetEndMs,
+      );
+      setExpandedTelemetry(telemetry);
     } catch {
-      setExpandedHistory([]);
+      setExpandedTelemetry(null);
     }
   }, []);
+
+  // Retrieve recorded containers and telemetry window for HistoryView
+  const refreshHistoryView = useCallback((targetIndex = historySelectedIndex, targetScaleIdx = scaleIndexRef.current, targetEndMs = windowEndMsRef.current) => {
+    if (!telemetryStoreRef.current) {
+      setHistoryContainers([]);
+      setHistoryTelemetry(null);
+      return;
+    }
+
+    try {
+      const recorded = telemetryStoreRef.current.listContainers();
+      setHistoryContainers(recorded);
+
+      if (recorded.length === 0) {
+        setHistoryTelemetry(null);
+        return;
+      }
+
+      const clampedIndex = Math.max(0, Math.min(targetIndex, recorded.length - 1));
+      if (clampedIndex !== targetIndex) {
+        setHistorySelectedIndex(clampedIndex);
+      }
+
+      const targetContainer = recorded[clampedIndex];
+      const telemetry = queryWindowTelemetry(
+        telemetryStoreRef.current,
+        targetContainer.id,
+        targetScaleIdx,
+        targetEndMs,
+      );
+      setHistoryTelemetry(telemetry);
+    } catch {
+      setHistoryTelemetry(null);
+    }
+  }, [historySelectedIndex]);
 
   // Initialize or attempt connection
   const attemptConnection = useCallback(async () => {
@@ -145,8 +201,11 @@ export function App({ cliSocketPath = null }) {
       setContainers(updatedContainers);
       setLastUpdated(new Date());
 
-      if (expandedIdRef.current) {
+      if (expandedIdRef.current && windowEndMsRef.current === null) {
         refreshExpandedHistory(expandedIdRef.current);
+      }
+      if (viewModeRef.current === 'history' && windowEndMsRef.current === null) {
+        refreshHistoryView();
       }
     } catch (err) {
       if (err.code === 'ENOENT' || err.code === 'ECONNREFUSED') {
@@ -224,14 +283,21 @@ export function App({ cliSocketPath = null }) {
     };
   }, [attemptConnection]);
 
-  // Sync expanded history when expanded container ID changes
+  // Sync expanded history when expanded container ID, scale, or window changes
   useEffect(() => {
     if (expandedId) {
-      refreshExpandedHistory(expandedId);
+      refreshExpandedHistory(expandedId, scaleIndex, windowEndMs);
     } else {
-      setExpandedHistory([]);
+      setExpandedTelemetry(null);
     }
-  }, [expandedId, refreshExpandedHistory]);
+  }, [expandedId, scaleIndex, windowEndMs, refreshExpandedHistory]);
+
+  // Sync HistoryView when active or when selection/scale/window changes
+  useEffect(() => {
+    if (viewMode === 'history') {
+      refreshHistoryView(historySelectedIndex, scaleIndex, windowEndMs);
+    }
+  }, [viewMode, historySelectedIndex, scaleIndex, windowEndMs, refreshHistoryView]);
 
   // Telemetry Interval (1 second)
   useEffect(() => {
@@ -273,12 +339,62 @@ export function App({ cliSocketPath = null }) {
       return;
     }
 
+    if (input === 'h') {
+      setViewMode((prev) => (prev === 'live' ? 'history' : 'live'));
+      return;
+    }
+
+    if (key.escape && viewMode === 'history') {
+      setViewMode('live');
+      return;
+    }
+
     if (input === 'r') {
-      if (status === 'disconnected') {
+      if (viewMode === 'history') {
+        refreshHistoryView(historySelectedIndex, scaleIndex, windowEndMs);
+      } else if (status === 'disconnected') {
         attemptConnection();
       } else {
         pollTelemetry();
         pollStorageSizes();
+      }
+      return;
+    }
+
+    const canZoomOrPan = viewMode === 'history' || (status === 'connected' && expandedId !== null);
+    if (canZoomOrPan) {
+      if (input === '+' || input === '=') {
+        const next = zoomScale(scaleIndex, windowEndMs, +1);
+        setScaleIndex(next.scaleIndex);
+        setWindowEndMs(next.windowEndMs);
+        return;
+      }
+      if (input === '-' || input === '_') {
+        const next = zoomScale(scaleIndex, windowEndMs, -1);
+        setScaleIndex(next.scaleIndex);
+        setWindowEndMs(next.windowEndMs);
+        return;
+      }
+      if (key.leftArrow) {
+        setWindowEndMs((prev) => panWindow(scaleIndex, prev, -1));
+        return;
+      }
+      if (key.rightArrow) {
+        setWindowEndMs((prev) => panWindow(scaleIndex, prev, +1));
+        return;
+      }
+      if (input === '0') {
+        setWindowEndMs(null);
+        return;
+      }
+    }
+
+    if (viewMode === 'history') {
+      if (historyContainers.length === 0) return;
+      if (key.upArrow) {
+        setHistorySelectedIndex((prev) => (prev > 0 ? prev - 1 : historyContainers.length - 1));
+      } else if (key.downArrow) {
+        setHistorySelectedIndex((prev) => (prev < historyContainers.length - 1 ? prev + 1 : 0));
       }
       return;
     }
@@ -312,7 +428,13 @@ export function App({ cliSocketPath = null }) {
         totalCount={containers.length}
       />
 
-      {status === 'connecting' ? (
+      {viewMode === 'history' ? (
+        <HistoryView
+          containers={historyContainers}
+          selectedIndex={historySelectedIndex}
+          telemetry={historyTelemetry}
+        />
+      ) : status === 'connecting' ? (
         <Box borderStyle="single" borderColor="cyan" padding={1} marginY={1} justifyContent="center">
           <Text color="cyan">🔍 Discovering Docker daemon socket...</Text>
         </Box>
@@ -327,11 +449,16 @@ export function App({ cliSocketPath = null }) {
           containers={containers}
           selectedIndex={selectedIndex}
           expandedId={expandedId}
-          history={expandedHistory}
+          telemetry={expandedTelemetry}
         />
       )}
 
-      <Footer lastUpdated={lastUpdated} isConnected={status === 'connected'} />
+      <Footer
+        lastUpdated={lastUpdated}
+        isConnected={status === 'connected'}
+        viewMode={viewMode}
+        hasExpanded={expandedId !== null}
+      />
     </Box>
   );
 }

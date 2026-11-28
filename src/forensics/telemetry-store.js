@@ -236,6 +236,139 @@ export class TelemetryStore {
     return statement.all(containerId, from, to, limit);
   }
 
+  queryBucketedHistory(containerId, options = {}) {
+    if (this.closed) throw new Error('TelemetryStore is closed');
+
+    if (this.queue.length > 0) {
+      this.flush();
+    }
+
+    const buckets = Math.max(1, Math.min(Math.floor(options.buckets ?? 45), 240));
+    const to = options.to ?? Date.now();
+    const from = options.from ?? (to - 60 * 60 * 1000);
+    const span = Math.max(1, to - from);
+    const bucketSize = span / buckets;
+
+    const rows = this.database.prepare(`
+      SELECT
+        MIN(CAST((sampled_at - ?) / ? AS INTEGER), ?) AS bucketIndex,
+        COUNT(*) AS sampleCount,
+        AVG(cpu_percent) AS avgCpuPercent,
+        MAX(cpu_percent) AS maxCpuPercent,
+        AVG(memory_percent) AS avgMemoryPercent,
+        MAX(memory_percent) AS maxMemoryPercent,
+        AVG(memory_usage_bytes) AS avgMemoryUsageBytes,
+        MAX(memory_usage_bytes) AS maxMemoryUsageBytes
+      FROM telemetry_samples
+      WHERE container_id = ? AND sampled_at >= ? AND sampled_at <= ?
+      GROUP BY bucketIndex
+      ORDER BY bucketIndex ASC
+    `).all(from, bucketSize, buckets - 1, containerId, from, to);
+
+    const byIndex = new Map();
+    for (const row of rows) {
+      const idx = Math.max(0, Math.min(buckets - 1, row.bucketIndex));
+      byIndex.set(idx, row);
+    }
+
+    const result = [];
+    for (let i = 0; i < buckets; i++) {
+      const bucketStart = Math.round(from + i * bucketSize);
+      const bucketEnd = Math.round(from + (i + 1) * bucketSize);
+      const row = byIndex.get(i);
+
+      result.push({
+        bucketIndex: i,
+        bucketStart,
+        bucketEnd,
+        sampleCount: row ? row.sampleCount : 0,
+        avgCpuPercent: row ? row.avgCpuPercent : null,
+        maxCpuPercent: row ? row.maxCpuPercent : null,
+        avgMemoryPercent: row ? row.avgMemoryPercent : null,
+        maxMemoryPercent: row ? row.maxMemoryPercent : null,
+        avgMemoryUsageBytes: row ? row.avgMemoryUsageBytes : null,
+        maxMemoryUsageBytes: row ? row.maxMemoryUsageBytes : null,
+      });
+    }
+
+    return result;
+  }
+
+  queryWindowSummary(containerId, options = {}) {
+    if (this.closed) throw new Error('TelemetryStore is closed');
+
+    if (this.queue.length > 0) {
+      this.flush();
+    }
+
+    const to = options.to ?? Date.now();
+    const from = options.from ?? 0;
+
+    const agg = this.database.prepare(`
+      SELECT
+        COUNT(*) AS sampleCount,
+        MIN(sampled_at) AS firstSampleAt,
+        MAX(sampled_at) AS lastSampleAt,
+        AVG(cpu_percent) AS avgCpuPercent,
+        MAX(cpu_percent) AS maxCpuPercent,
+        AVG(memory_percent) AS avgMemoryPercent,
+        MAX(memory_percent) AS maxMemoryPercent,
+        MAX(memory_usage_bytes) AS maxMemoryUsageBytes,
+        MAX(online_cpus) AS onlineCpus,
+        MAX(memory_limit_bytes) AS memoryLimitBytes
+      FROM telemetry_samples
+      WHERE container_id = ? AND sampled_at >= ? AND sampled_at <= ?
+    `).get(containerId, from, to);
+
+    if (!agg || agg.sampleCount === 0) {
+      return {
+        sampleCount: 0,
+        firstSampleAt: null,
+        lastSampleAt: null,
+        avgCpuPercent: 0,
+        maxCpuPercent: 0,
+        avgMemoryPercent: 0,
+        maxMemoryPercent: 0,
+        maxMemoryUsageBytes: 0,
+        onlineCpus: 1,
+        memoryLimitBytes: 0,
+        latestNetworkRxBytes: 0,
+        latestNetworkTxBytes: 0,
+        latestBlockReadBytes: 0,
+        latestBlockWriteBytes: 0,
+      };
+    }
+
+    const latest = this.database.prepare(`
+      SELECT
+        network_rx_bytes AS networkRxBytes,
+        network_tx_bytes AS networkTxBytes,
+        block_read_bytes AS blockReadBytes,
+        block_write_bytes AS blockWriteBytes
+      FROM telemetry_samples
+      WHERE container_id = ? AND sampled_at >= ? AND sampled_at <= ?
+      ORDER BY sampled_at DESC
+      LIMIT 1
+    `).get(containerId, from, to);
+
+    return {
+      sampleCount: agg.sampleCount,
+      firstSampleAt: agg.firstSampleAt,
+      lastSampleAt: agg.lastSampleAt,
+      avgCpuPercent: agg.avgCpuPercent ?? 0,
+      maxCpuPercent: agg.maxCpuPercent ?? 0,
+      avgMemoryPercent: agg.avgMemoryPercent ?? 0,
+      maxMemoryPercent: agg.maxMemoryPercent ?? 0,
+      maxMemoryUsageBytes: agg.maxMemoryUsageBytes ?? 0,
+      onlineCpus: agg.onlineCpus || 1,
+      memoryLimitBytes: agg.memoryLimitBytes ?? 0,
+      latestNetworkRxBytes: latest?.networkRxBytes ?? 0,
+      latestNetworkTxBytes: latest?.networkTxBytes ?? 0,
+      latestBlockReadBytes: latest?.blockReadBytes ?? 0,
+      latestBlockWriteBytes: latest?.blockWriteBytes ?? 0,
+    };
+  }
+
   listContainers() {
     if (this.closed) throw new Error('TelemetryStore is closed');
 

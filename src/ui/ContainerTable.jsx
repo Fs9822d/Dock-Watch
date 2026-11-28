@@ -13,6 +13,7 @@ export function ContainerTable({
   selectedIndex = 0,
   expandedId = null,
   history = [],
+  telemetry = null,
 }) {
   if (containers.length === 0) {
     return (
@@ -126,7 +127,9 @@ export function ContainerTable({
             </Box>
 
             {/* Expandable Inspector Drawer */}
-            {isExpanded && <ContainerDetail container={container} history={history} />}
+            {isExpanded && (
+              <ContainerDetail container={container} history={history} telemetry={telemetry} />
+            )}
           </Box>
         );
       })}
