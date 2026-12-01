@@ -129,9 +129,11 @@ export function queryWindowTelemetry(store, containerId, scaleIndex, windowEndMs
   const summary = store.queryWindowSummary(containerId, { from: win.from, to: win.to });
 
   if (win.scale.isRaw) {
-    const raw = win.isLive
-      ? store.queryHistory(containerId, { limit: 45 })
-      : store.queryHistory(containerId, { from: win.from, to: win.to, limit: 45 });
+    const raw = store.queryHistory(containerId, {
+      from: win.from,
+      to: win.to,
+      limit: 45,
+    });
 
     return {
       ...win,

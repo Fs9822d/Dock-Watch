@@ -64,3 +64,45 @@ test('computeTimeWindow and queryWindowTelemetry return bucketed values for non-
 
   store.close();
 });
+
+test('queryWindowTelemetry bounds live 45s raw query to [now - 45s, now]', () => {
+  const store = new TelemetryStore(':memory:');
+  const now = Date.parse('2026-11-28T10:00:00Z');
+
+  // Stale sample outside the 45s window
+  store.record(
+    { id: 'c1', name: 'web', image: 'nginx' },
+    {
+      timestamp: now - 120 * 1000,
+      cpu: { percent: 80, onlineCpus: 2 },
+      memory: { usageBytes: 150, rawUsageBytes: 150, limitBytes: 200, percent: 75 },
+      storage: { blockReadBytes: 0, blockWriteBytes: 0 },
+      network: { rxBytes: 10, txBytes: 20 },
+    },
+  );
+
+  const staleOnly = queryWindowTelemetry(store, 'c1', 0, null, now);
+  assert.equal(staleOnly.isLive, true);
+  assert.equal(staleOnly.summary.sampleCount, 0);
+  assert.deepEqual(staleOnly.cpuValues, []);
+  assert.deepEqual(staleOnly.memValues, []);
+
+  // Recent sample inside the 45s window
+  store.record(
+    { id: 'c1', name: 'web', image: 'nginx' },
+    {
+      timestamp: now - 10 * 1000,
+      cpu: { percent: 25, onlineCpus: 2 },
+      memory: { usageBytes: 100, rawUsageBytes: 100, limitBytes: 200, percent: 50 },
+      storage: { blockReadBytes: 0, blockWriteBytes: 0 },
+      network: { rxBytes: 30, txBytes: 40 },
+    },
+  );
+
+  const withRecent = queryWindowTelemetry(store, 'c1', 0, null, now);
+  assert.equal(withRecent.summary.sampleCount, 1);
+  assert.deepEqual(withRecent.cpuValues, [25]);
+  assert.deepEqual(withRecent.memValues, [50]);
+
+  store.close();
+});
