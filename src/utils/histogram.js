@@ -1,6 +1,7 @@
 import { getMetricColor } from './formatters.js';
 
 export const UNICODE_BLOCKS = [' ', ' ', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+export const GAP_CHAR = '·';
 
 /**
  * Compute summary statistics over an array of numbers.
@@ -44,7 +45,7 @@ export function calculateMetricStats(values = []) {
  * @returns {{
  *   rows: Array<{
  *     levelLabel: string,
- *     segments: Array<{ text: string, color: 'green' | 'yellow' | 'red' }>
+ *     segments: Array<{ text: string, color: 'green' | 'yellow' | 'red' | 'gray' }>
  *   }>,
  *   stats: { min: number, max: number, avg: number, current: number, count: number }
  * }}
@@ -69,12 +70,15 @@ export function buildHistogramRows({
 
   // Pre-calculate bar characters and colors for each value
   const bars = rawSubset.map((rawVal) => {
-    const val = Number.isFinite(rawVal) ? rawVal : 0;
-    const normalized = Math.max(0, Math.min(1, (val - min) / safeRange));
-    const step = Math.round(normalized * totalSteps);
-    const color = getMetricColor(val);
+    if (typeof rawVal !== 'number' || !Number.isFinite(rawVal)) {
+      return { val: null, step: 0, color: 'gray', isMissing: true };
+    }
 
-    return { val, step, color };
+    const normalized = Math.max(0, Math.min(1, (rawVal - min) / safeRange));
+    const step = Math.round(normalized * totalSteps);
+    const color = getMetricColor(rawVal);
+
+    return { val: rawVal, step, color, isMissing: false };
   });
 
   const rows = [];
@@ -94,7 +98,9 @@ export function buildHistogramRows({
 
     for (const bar of bars) {
       let char = ' ';
-      if (bar.step >= rowEndStep) {
+      if (bar.isMissing) {
+        char = r === 0 ? GAP_CHAR : ' ';
+      } else if (bar.step >= rowEndStep) {
         char = '█';
       } else if (bar.step > rowStartStep) {
         const blockIdx = bar.step - rowStartStep;

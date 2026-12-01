@@ -2,8 +2,9 @@ import React from 'react';
 import { Box, Text } from 'ink';
 import { formatBytes } from '../utils/formatters.js';
 import { Histogram } from './Histogram.jsx';
+import { TimeScaleBar } from './TimeScaleBar.jsx';
 
-export function ContainerDetail({ container, history = [] }) {
+export function ContainerDetail({ container, history = [], telemetry = null }) {
   if (!container) return null;
 
   const stats = container.stats;
@@ -24,10 +25,10 @@ export function ContainerDetail({ container, history = [] }) {
         .join(', ')
     : 'None';
 
-  const cpuValues = history.map((s) => s.cpuPercent);
-  const memValues = history.map((s) => s.memoryPercent);
+  const cpuValues = telemetry ? telemetry.cpuValues : history.map((s) => s.cpuPercent);
+  const memValues = telemetry ? telemetry.memValues : history.map((s) => s.memoryPercent);
 
-  const totalCpus = stats?.cpu?.onlineCpus || 1;
+  const totalCpus = stats?.cpu?.onlineCpus || telemetry?.summary?.onlineCpus || 1;
   const currentCpu = stats?.cpu?.percent ?? 0;
   const usedCpus = (currentCpu / 100).toFixed(1);
 
@@ -103,8 +104,17 @@ export function ContainerDetail({ container, history = [] }) {
         </Box>
       </Box>
 
-      {/* Row 2: Histograms stacked one on top of the other */}
+      {/* Row 2: Time Scale & Histograms stacked one on top of the other */}
       <Box flexDirection="column" marginTop={1}>
+        {telemetry && (
+          <TimeScaleBar
+            scaleIndex={telemetry.scaleIndex}
+            from={telemetry.from}
+            to={telemetry.to}
+            isLive={telemetry.isLive}
+            sampleCount={telemetry.summary?.sampleCount ?? null}
+          />
+        )}
         <Histogram
           title="CPU Utilization History"
           values={cpuValues}
