@@ -4,6 +4,7 @@ import {
   calculateMetricStats,
   buildHistogramRows,
   UNICODE_BLOCKS,
+  GAP_CHAR,
 } from '../src/utils/histogram.js';
 
 test('calculateMetricStats computes min, max, avg, and current', () => {
@@ -111,4 +112,40 @@ test('buildHistogramRows assigns traffic-light colors according to thresholds', 
   assert.equal(rows[0].segments[0].color, 'green');
   assert.equal(rows[0].segments[1].color, 'yellow');
   assert.equal(rows[0].segments[2].color, 'red');
+});
+
+test('buildHistogramRows renders missing buckets as distinct gray gaps rather than 0% samples', () => {
+  const values = [0, null, 50, undefined, 100];
+  const { rows, stats } = buildHistogramRows({
+    values,
+    min: 0,
+    max: 100,
+    height: 2,
+  });
+
+  assert.equal(rows.length, 2);
+  const topText = rows[0].segments.map((s) => s.text).join('');
+  const bottomText = rows[1].segments.map((s) => s.text).join('');
+
+  // Positions preserved; 0% stays blank green, missing buckets get GAP_CHAR in gray on bottom row
+  assert.equal(topText.length, 5);
+  assert.equal(bottomText.length, 5);
+  assert.equal(bottomText[0], ' ');
+  assert.equal(bottomText[1], GAP_CHAR);
+  assert.equal(bottomText[2], '█');
+  assert.equal(bottomText[3], GAP_CHAR);
+  assert.equal(bottomText[4], '█');
+  assert.equal(topText[1], ' ');
+  assert.equal(topText[3], ' ');
+
+  assert.deepEqual(
+    rows[1].segments.map((s) => s.color),
+    ['green', 'gray', 'green', 'gray', 'red'],
+  );
+
+  // Stats continue to ignore null/undefined
+  assert.equal(stats.count, 3);
+  assert.equal(stats.min, 0);
+  assert.equal(stats.max, 100);
+  assert.equal(stats.avg, 50);
 });

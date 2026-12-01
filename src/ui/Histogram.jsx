@@ -70,7 +70,12 @@ export function Histogram({
               </Box>
               <Box>
                 {row.segments.map((segment, segIdx) => (
-                  <Text key={segIdx} color={segment.color} bold>
+                  <Text
+                    key={segIdx}
+                    color={segment.color}
+                    dimColor={segment.color === 'gray'}
+                    bold={segment.color !== 'gray'}
+                  >
                     {segment.text}
                   </Text>
                 ))}
